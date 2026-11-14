@@ -284,8 +284,8 @@ bool Recompiler::Recompile(
     // TODO: we could cache these formats in an array
     auto r = [&](size_t index)
         {
-            if ((config.nonArgumentRegistersAsLocalVariables && (index == 0 || index == 2 || index == 11 || index == 12)) || 
-                (config.nonVolatileRegistersAsLocalVariables && index >= 14))
+            if (!fnNoLocals && (config.nonArgumentRegistersAsLocalVariables && (index == 0 || index == 2 || index == 11 || index == 12)) ||
+                !fnNoLocals && (config.nonVolatileRegistersAsLocalVariables && index >= 14))
             {
                 localVariables.r[index] = true;
                 return fmt::format("r{}", index);
@@ -295,8 +295,8 @@ bool Recompiler::Recompile(
 
     auto f = [&](size_t index)
         {
-            if ((config.nonArgumentRegistersAsLocalVariables && index == 0) ||
-                (config.nonVolatileRegistersAsLocalVariables && index >= 14))
+            if (!fnNoLocals && ((config.nonArgumentRegistersAsLocalVariables && index == 0) ||
+                (config.nonVolatileRegistersAsLocalVariables && index >= 14)))
             {
                 localVariables.f[index] = true;
                 return fmt::format("f{}", index);
@@ -306,8 +306,8 @@ bool Recompiler::Recompile(
 
     auto v = [&](size_t index)
         {
-            if ((config.nonArgumentRegistersAsLocalVariables && (index >= 32 && index <= 63)) ||
-                (config.nonVolatileRegistersAsLocalVariables && ((index >= 14 && index <= 31) || (index >= 64 && index <= 127))))
+            if (!fnNoLocals && ((config.nonArgumentRegistersAsLocalVariables && (index >= 32 && index <= 63)) ||
+                (config.nonVolatileRegistersAsLocalVariables && ((index >= 14 && index <= 31) || (index >= 64 && index <= 127)))))
             {
                 localVariables.v[index] = true;
                 return fmt::format("v{}", index);
@@ -404,7 +404,7 @@ bool Recompiler::Recompile(
 
                 if (targetSymbol != image.symbols.end() && targetSymbol->address == address && targetSymbol->type == Symbol_Function)
                 {
-                    if (config.nonVolatileRegistersAsLocalVariables && (targetSymbol->name.find("__rest") == 0 || targetSymbol->name.find("__save") == 0))
+                    if (!fnNoLocals && config.nonVolatileRegistersAsLocalVariables && (targetSymbol->name.find("__rest") == 0 || targetSymbol->name.find("__save") == 0))
                     {
                         // print nothing
                     }
@@ -2646,6 +2646,7 @@ bool Recompiler::Recompile(const Function& fn)
     println("PPC_FUNC_IMPL(__imp__{}) {{", name);
     println("\tPPC_FUNC_PROLOGUE();");
 
+    fnNoLocals = noLocalFunctions.count(fn.base) != 0;
     auto switchTable = config.switchTables.end();
     bool allRecompiled = true;
     CSRState csrState = CSRState::Unknown;
@@ -2758,6 +2759,134 @@ bool Recompiler::Recompile(const Function& fn)
     return allRecompiled;
 }
 
+// Spood patch: functions that break the ABI the *_as_local options rely on keep their registers
+// in the context. MSVC's SEH funclets (__finally blocks) get the parent frame in r12 and use the
+// parent's non-volatile registers directly; asm helpers take arguments in r11/r12. Such a function
+// reads r0/r2/r11/r12 or r14-r31 before writing them (saves of r14-r31 to the stack excepted).
+// Its direct callers (bl/b) keep their registers in the context too, so the values reach it, and
+// so do setjmp callers. Mixing is safe otherwise: non-volatile registers survive any call, and
+// volatile ones are not expected to.
+void Recompiler::FindNoLocalFunctions()
+{
+    noLocalFunctions.clear();
+    if (!config.nonArgumentRegistersAsLocalVariables && !config.nonVolatileRegistersAsLocalVariables)
+        return;
+
+    auto tracked = [&](int reg)
+        {
+            if (config.nonArgumentRegistersAsLocalVariables && (reg == 0 || reg == 2 || reg == 11 || reg == 12)) return true;
+            if (config.nonVolatileRegistersAsLocalVariables && reg >= 14 && reg <= 31) return true;
+            return false;
+        };
+
+    // GPR tokens of an operand string, in order: "r12", "-320(r31)" -> 12, 31.
+    auto gprs = [](const char* s, int* regs, int max)
+        {
+            int n = 0;
+            for (const char* p = s; *p && n < max; ++p)
+            {
+                if (*p == 'r' && (p == s || !isalnum((unsigned char)p[-1]) && p[-1] != '_') && isdigit((unsigned char)p[1]))
+                {
+                    int reg = 0;
+                    const char* q = p + 1;
+                    while (isdigit((unsigned char)*q)) reg = reg * 10 + (*q++ - '0');
+                    if (!isalnum((unsigned char)*q) && reg < 32) regs[n++] = reg;
+                    p = q - 1;
+                }
+            }
+            return n;
+        };
+
+    std::unordered_map<uint32_t, std::vector<uint32_t>> callTargets; // function -> bl/b targets outside it
+    std::unordered_set<uint32_t> saveRestore; // calls to these vanish with locals: no reason to flag callers
+    std::map<std::string, size_t> reasons;    // first offending mnemonic + register -> count (log)
+    size_t abiBreakers = 0;
+    for (const Function& fn : functions)
+    {
+        auto* data = (uint32_t*)image.Find(fn.base);
+        if (!data) continue;
+        bool written[32]{};
+        bool breaks = false;
+        auto symbol = image.symbols.find(fn.base);
+        if (symbol != image.symbols.end() && (symbol->name.find("__rest") == 0 || symbol->name.find("__save") == 0))
+        {
+            breaks = true;
+            saveRestore.insert(fn.base);
+        }
+        ppc_insn insn;
+        for (uint32_t addr = fn.base; addr < fn.base + fn.size; addr += 4, ++data)
+        {
+            ppc::Disassemble(data, 4, addr, insn);
+            if (insn.opcode == nullptr) continue;
+            const uint32_t instruction = ByteSwap(*data);
+            const size_t op = PPC_OP(instruction);
+            if (op == PPC_OP_B)
+            {
+                const uint32_t target = addr + PPC_BI(instruction);
+                if (target == config.setJmpAddress) breaks = true; // host setjmp: keep the context current
+                if (target < fn.base || target >= fn.base + fn.size) callTargets[fn.base].push_back(target);
+                continue;
+            }
+            if (op == PPC_OP_BC)
+            {
+                // A conditional branch out of the function is a tail call into another one.
+                const uint32_t target = addr + PPC_BD(instruction);
+                if (target < fn.base || target >= fn.base + fn.size) callTargets[fn.base].push_back(target);
+                continue;
+            }
+            if (breaks) continue;
+            const std::string_view name = insn.opcode->name;
+            int regs[8];
+            const int n = gprs(insn.op_str, regs, 8);
+            if (n == 0) continue;
+            const bool allReads = name.rfind("st", 0) == 0 || name.rfind("cmp", 0) == 0 || name.rfind("tw", 0) == 0 ||
+                name.rfind("td", 0) == 0 || name.rfind("mt", 0) == 0 || name.rfind("dcb", 0) == 0 || name.rfind("icb", 0) == 0 ||
+                name.rfind("b", 0) == 0;
+            const bool firstIsDest = !allReads && insn.op_str[0] == 'r';
+            const bool destAlsoRead = name.rfind("rlwimi", 0) == 0 || name.rfind("rldimi", 0) == 0;
+            // A store of a non-volatile register to the stack frame is the prologue's save, not a use.
+            const bool save = name.rfind("st", 0) == 0 && n == 2 && regs[0] >= 14 && (regs[1] == 1 || regs[1] == 12);
+            if (name.rfind("tw", 0) == 0 || name.rfind("td", 0) == 0) continue; // traps pass no values
+            // Memory and cache operations: rA = r0 (the first base/index register) means 0.
+            const bool memory = name.rfind("l", 0) == 0 || name.rfind("st", 0) == 0 || name.rfind("dcb", 0) == 0 ||
+                name.rfind("icb", 0) == 0;
+            const bool gprValue = (name.rfind("st", 0) == 0 && name.rfind("stv", 0) != 0 && name.rfind("stf", 0) != 0) ||
+                (name.rfind("l", 0) == 0 && insn.op_str[0] == 'r'); // first GPR is the value/destination
+            const int firstBase = memory ? (gprValue ? 1 : 0) : -1;
+            for (int i = 0; i < n; ++i)
+            {
+                const bool isDest = firstIsDest && i == 0;
+                if (isDest && !destAlsoRead) continue;
+                if (save && i == 0) continue;
+                if (i == firstBase && regs[i] == 0) continue;
+                if (tracked(regs[i]) && !written[regs[i]])
+                {
+                    breaks = true;
+                    ++reasons[fmt::format("{} r{}", name, regs[i])];
+                    break;
+                }
+            }
+            if (firstIsDest) written[regs[0]] = true;
+        }
+        if (breaks) { noLocalFunctions.insert(fn.base); ++abiBreakers; }
+    }
+
+    // Direct callers of those functions.
+    std::vector<uint32_t> callers;
+    for (auto& [caller, targets] : callTargets)
+        for (uint32_t t : targets)
+            if (noLocalFunctions.count(t) && !(config.nonVolatileRegistersAsLocalVariables && saveRestore.count(t)) &&
+                !noLocalFunctions.count(caller)) { callers.push_back(caller); break; }
+    for (uint32_t c : callers) noLocalFunctions.insert(c);
+    std::vector<std::pair<size_t, std::string>> sorted;
+    for (auto& [k, c] : reasons) sorted.push_back({ c, k });
+    std::sort(sorted.rbegin(), sorted.rend());
+    for (size_t i = 0; i < sorted.size() && i < 25; ++i)
+        fmt::println("  first unset register read: {} x{}", sorted[i].second, sorted[i].first);
+    fmt::println("Register locals off in {} of {} functions ({} read registers they did not set, {} call those)",
+        noLocalFunctions.size(), functions.size(), abiBreakers, callers.size());
+}
+
 void Recompiler::Recompile(const std::filesystem::path& headerFilePath)
 {
     out.reserve(10 * 1024 * 1024);
@@ -2859,6 +2988,8 @@ void Recompiler::Recompile(const std::filesystem::path& headerFilePath)
 
         SaveCurrentOutData("ppc_func_mapping.cpp");
     }
+
+    FindNoLocalFunctions();
 
     for (size_t i = 0; i < functions.size(); i++)
     {

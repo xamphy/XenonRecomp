@@ -34,6 +34,8 @@ struct Recompiler
     std::string out;
     size_t cppFileIndex = 0;
     RecompilerConfig config;
+    std::unordered_set<uint32_t> noLocalFunctions; // spood patch: see FindNoLocalFunctions
+    bool fnNoLocals = false;
 
     bool LoadConfig(const std::string_view& configFilePath);
 
@@ -64,6 +66,7 @@ struct Recompiler
 
     bool Recompile(const Function& fn);
 
+    void FindNoLocalFunctions();
     void Recompile(const std::filesystem::path& headerFilePath);
 
     void SaveCurrentOutData(const std::string_view& name = std::string_view());

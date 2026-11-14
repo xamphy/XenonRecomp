@@ -318,13 +318,9 @@ struct PPCFPSCRRegister
 struct alignas(0x40) PPCContext
 {
     PPCRegister r3;
-#ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
     PPCRegister r0;
-#endif
     PPCRegister r1;
-#ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
     PPCRegister r2;
-#endif
     PPCRegister r4;
     PPCRegister r5;
     PPCRegister r6;
@@ -332,12 +328,9 @@ struct alignas(0x40) PPCContext
     PPCRegister r8;
     PPCRegister r9;
     PPCRegister r10;
-#ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
     PPCRegister r11;
     PPCRegister r12;
-#endif
     PPCRegister r13;
-#ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
     PPCRegister r14;
     PPCRegister r15;
     PPCRegister r16;
@@ -356,7 +349,6 @@ struct alignas(0x40) PPCContext
     PPCRegister r29;
     PPCRegister r30;
     PPCRegister r31;
-#endif
 
 #ifndef PPC_CONFIG_SKIP_LR
     uint64_t lr;
@@ -385,9 +377,7 @@ struct alignas(0x40) PPCContext
 #endif
     PPCFPSCRRegister fpscr;
 
-#ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
     PPCRegister f0;
-#endif
     PPCRegister f1;
     PPCRegister f2;
     PPCRegister f3;
@@ -401,7 +391,6 @@ struct alignas(0x40) PPCContext
     PPCRegister f11;
     PPCRegister f12;
     PPCRegister f13;
-#ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
     PPCRegister f14;
     PPCRegister f15;
     PPCRegister f16;
@@ -420,7 +409,6 @@ struct alignas(0x40) PPCContext
     PPCRegister f29;
     PPCRegister f30;
     PPCRegister f31;
-#endif
 
     PPCVRegister v0;
     PPCVRegister v1;
@@ -436,7 +424,6 @@ struct alignas(0x40) PPCContext
     PPCVRegister v11;
     PPCVRegister v12;
     PPCVRegister v13;
-#ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
     PPCVRegister v14;
     PPCVRegister v15;
     PPCVRegister v16;
@@ -455,8 +442,6 @@ struct alignas(0x40) PPCContext
     PPCVRegister v29;
     PPCVRegister v30;
     PPCVRegister v31;
-#endif
-#ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
     PPCVRegister v32;
     PPCVRegister v33;
     PPCVRegister v34;
@@ -489,8 +474,6 @@ struct alignas(0x40) PPCContext
     PPCVRegister v61;
     PPCVRegister v62;
     PPCVRegister v63;
-#endif
-#ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
     PPCVRegister v64;
     PPCVRegister v65;
     PPCVRegister v66;
@@ -555,7 +538,6 @@ struct alignas(0x40) PPCContext
     PPCVRegister v125;
     PPCVRegister v126;
     PPCVRegister v127;
-#endif
 };
 
 // PES13 patch: called by recompiled `mtmsrd` when MSR[EE] changes (implemented by the runtime).
