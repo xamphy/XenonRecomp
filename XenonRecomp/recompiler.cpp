@@ -2311,7 +2311,10 @@ bool Recompiler::Recompile(
             {
                 constexpr size_t indices[] = { 3, 0, 1, 2 };
                 println("\t{}.u32[{}] = 0x404000FF;", vTemp(), i);
-                println("\t{}.f32[{}] = {}.f32[{}] < 3.0f ? 3.0f : ({}.f32[{}] > {}.f32[{}] ? {}.f32[{}] : {}.f32[{}]);", vTemp(), i, v(insn.operands[1]), i, v(insn.operands[1]), i, vTemp(), i, vTemp(), i, v(insn.operands[1]), i);
+                // NaN must clamp to 3.0 (packs as 0) like x86 maxps(src, 3.0): titles pack 0xFFFFFFFF
+                // to build a zero / select-mask constant (Xenia: "max before min to pack NaN as
+                // zero"; GTA V's quaternion->matrix code does this). `!(x >= 3)` is true for NaN.
+                println("\t{}.f32[{}] = !({}.f32[{}] >= 3.0f) ? 3.0f : ({}.f32[{}] > {}.f32[{}] ? {}.f32[{}] : {}.f32[{}]);", vTemp(), i, v(insn.operands[1]), i, v(insn.operands[1]), i, vTemp(), i, vTemp(), i, v(insn.operands[1]), i);
                 println("\tn3 |= uint32_t({}.u8[{}]) << {};", vTemp(), i * 4, indices[i] * 8);
             }
             break;
@@ -2576,6 +2579,29 @@ bool Recompiler::Recompile(
         case 5: // float16_4 (the last two words: x = highest half)
             for (size_t i = 0; i < 4; i++)
                 println("\t{}.f32[{}] = ppc_unpack_half({}.u16[{}]);", vTemp(), i, v(insn.operands[1]), i);
+            println("\t{} = {};", v(insn.operands[0]), vTemp());
+            break;
+
+        // GTA V additions, semantics from Xenia's x64_seq_vector.cc (UNPACK EmitUINT_2101010 /
+        // EmitSHORT_4): each component is added to the bits of 3.0f (W of 2_10_10_10: 1.0f) as an
+        // integer; the negative-overflow pattern becomes a quiet NaN.
+        case 2: // normpacked32 2_10_10_10 from element w: x bits 0-9, y 10-19, z 20-29 (signed), w 30-31
+            println("\t{}.u32 = {}.u32[0];", temp(), v(insn.operands[1]));
+            for (size_t i = 0; i < 3; i++)
+            {
+                println("\t{}.s32[{}] = 0x40400000 + (int32_t({}.u32 << {}) >> 22);", vTemp(), 3 - i, temp(), 22 - 10 * i);
+                println("\tif ({}.u32[{}] == 0x403FFE00) {}.u32[{}] = 0x7FC00000;", vTemp(), 3 - i, vTemp(), 3 - i);
+            }
+            println("\t{}.u32[0] = 0x3F800000 + ({}.u32 >> 30);", vTemp(), temp());
+            println("\t{} = {};", v(insn.operands[0]), vTemp());
+            break;
+
+        case 4: // normshort4 from elements z, w: x = high half of z ... w = low half of w
+            for (size_t i = 0; i < 4; i++)
+            {
+                println("\t{}.s32[{}] = 0x40400000 + int32_t({}.s16[{}]);", vTemp(), i, v(insn.operands[1]), i);
+                println("\tif ({}.u32[{}] == 0x403F8000) {}.u32[{}] = 0x7FC00000;", vTemp(), i, vTemp(), i);
+            }
             println("\t{} = {};", v(insn.operands[0]), vTemp());
             break;
 
