@@ -1807,6 +1807,7 @@ bool Recompiler::Recompile(
         break;
     }
 
+    case PPC_INST_VPKSWSS:
     case PPC_INST_VPKSWSS128:
         // operands swapped to account for the full-vector endian reversal (same as vpkshus128)
         println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_packs_epi32(simde_mm_load_si128((simde__m128i*){}.s32), simde_mm_load_si128((simde__m128i*){}.s32)));", v(insn.operands[0]), v(insn.operands[2]), v(insn.operands[1]));
@@ -2008,10 +2009,116 @@ bool Recompiler::Recompile(
         break;
     }
 
+    // ---- GTA V additions (semantics from Xenia's ppc_emit_*.cc) ----
     case PPC_INST_VCMPBFP:
     case PPC_INST_VCMPBFP128:
-        println("\t__builtin_debugtrap();");
+        // bounds compare: bit 31 = !(a <= b), bit 30 = !(a >= -b); NaN sets both.
+        printSetFlushMode(true);
+        for (size_t i = 0; i < 4; i++)
+            println("\t{}.u32[{}] = ({}.f32[{}] <= {}.f32[{}] ? 0u : 0x80000000u) | ({}.f32[{}] >= -{}.f32[{}] ? 0u : 0x40000000u);",
+                vTemp(), i, v(insn.operands[1]), i, v(insn.operands[2]), i, v(insn.operands[1]), i, v(insn.operands[2]), i);
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_load_si128((simde__m128i*){}.u8));", v(insn.operands[0]), vTemp());
+        if (strchr(insn.opcode->name, '.'))
+        {
+            println("\t{}.lt = 0; {}.gt = 0; {}.so = 0;", cr(6), cr(6), cr(6));
+            println("\t{}.eq = ({}.u32[0] | {}.u32[1] | {}.u32[2] | {}.u32[3]) == 0;", cr(6), v(insn.operands[0]), v(insn.operands[0]), v(insn.operands[0]), v(insn.operands[0]));
+        }
         break;
+
+    case PPC_INST_MULHD:
+        println("\t{}.s64 = int64_t((__int128({}.s64) * __int128({}.s64)) >> 64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+        if (strchr(insn.opcode->name, '.'))
+            println("\t{}.compare<int64_t>({}.s64, 0, {});", cr(0), r(insn.operands[0]), xer());
+        break;
+
+    case PPC_INST_MULHDU:
+        println("\t{}.u64 = uint64_t((unsigned __int128({}.u64) * unsigned __int128({}.u64)) >> 64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+        if (strchr(insn.opcode->name, '.'))
+            println("\t{}.compare<int64_t>({}.s64, 0, {});", cr(0), r(insn.operands[0]), xer());
+        break;
+
+    case PPC_INST_STVEBX:
+        // NOTE: accounting for the full vector reversal here
+        print("\t{} = ", ea());
+        if (insn.operands[1] != 0)
+            print("{}.u32 + ", r(insn.operands[1]));
+        println("{}.u32;", r(insn.operands[2]));
+        println("\tPPC_STORE_U8(ea, {}.u8[15 - ({} & 0xF)]);", v(insn.operands[0]), ea());
+        break;
+
+    case PPC_INST_VADDSWS:
+        for (size_t i = 0; i < 4; i++)
+        {
+            println("\t{}.s64 = int64_t({}.s32[{}]) + int64_t({}.s32[{}]);", temp(), v(insn.operands[1]), i, v(insn.operands[2]), i);
+            println("\t{}.s32[{}] = {}.s64 > INT_MAX ? INT_MAX : {}.s64 < INT_MIN ? INT_MIN : {}.s64;", v(insn.operands[0]), i, temp(), temp(), temp());
+        }
+        break;
+
+    case PPC_INST_VCMPGTUW:
+        // unsigned compare via the sign-flip trick
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_cmpgt_epi32(simde_mm_xor_si128(simde_mm_load_si128((simde__m128i*){}.u32), simde_mm_set1_epi32(INT_MIN)), simde_mm_xor_si128(simde_mm_load_si128((simde__m128i*){}.u32), simde_mm_set1_epi32(INT_MIN))));", v(insn.operands[0]), v(insn.operands[1]), v(insn.operands[2]));
+        if (strchr(insn.opcode->name, '.'))
+            println("\t{}.setFromMask(simde_mm_load_ps({}.f32), 0xF);", cr(6), v(insn.operands[0]));
+        break;
+
+    case PPC_INST_VPKSWUS:
+    case PPC_INST_VPKSWUS128:
+        // operands swapped to account for the full-vector endian reversal (same as vpkshus128)
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_packus_epi32(simde_mm_load_si128((simde__m128i*){}.s32), simde_mm_load_si128((simde__m128i*){}.s32)));", v(insn.operands[0]), v(insn.operands[2]), v(insn.operands[1]));
+        break;
+
+    case PPC_INST_VPKUWUS:
+    case PPC_INST_VPKUWUS128:
+        // unsigned saturate: clamp to 0xFFFF first so packus (signed input) sees no negatives
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_packus_epi32(simde_mm_min_epu32(simde_mm_load_si128((simde__m128i*){}.u32), simde_mm_set1_epi32(0xFFFF)), simde_mm_min_epu32(simde_mm_load_si128((simde__m128i*){}.u32), simde_mm_set1_epi32(0xFFFF))));", v(insn.operands[0]), v(insn.operands[2]), v(insn.operands[1]));
+        break;
+
+    case PPC_INST_VSL:
+        // whole-vector left shift by 0-7 bits (PPC byte 15 = host byte 0; the reversed vector is
+        // the same 128-bit number, so a PPC left shift is a host left shift)
+        println("\t{}.u32 = {}.u8[0] & 0x7;", temp(), v(insn.operands[2]));
+        println("\t{}.u64[1] = {}.u32 ? ({}.u64[1] << {}.u32) | ({}.u64[0] >> (64 - {}.u32)) : {}.u64[1];", vTemp(), temp(), v(insn.operands[1]), temp(), v(insn.operands[1]), temp(), v(insn.operands[1]));
+        println("\t{}.u64[0] = {}.u64[0] << {}.u32;", vTemp(), v(insn.operands[1]), temp());
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_load_si128((simde__m128i*){}.u8));", v(insn.operands[0]), vTemp());
+        break;
+
+    case PPC_INST_VSLO:
+    case PPC_INST_VSLO128:
+        // whole-vector left shift by octets ((vB byte 15 >> 3) & 0xF)
+        println("\t{}.u32 = ({}.u8[0] >> 3) & 0xF;", temp(), v(insn.operands[2]));
+        println("\tfor (int i = 0; i < 16; i++) {}.u8[i] = i >= int({}.u32) ? {}.u8[i - {}.u32] : 0;", vTemp(), temp(), v(insn.operands[1]), temp());
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_load_si128((simde__m128i*){}.u8));", v(insn.operands[0]), vTemp());
+        break;
+
+    case PPC_INST_VSRO:
+    case PPC_INST_VSRO128:
+        println("\t{}.u32 = ({}.u8[0] >> 3) & 0xF;", temp(), v(insn.operands[2]));
+        println("\tfor (int i = 0; i < 16; i++) {}.u8[i] = i + {}.u32 < 16 ? {}.u8[i + {}.u32] : 0;", vTemp(), temp(), v(insn.operands[1]), temp());
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_load_si128((simde__m128i*){}.u8));", v(insn.operands[0]), vTemp());
+        break;
+
+    case PPC_INST_VSRAB:
+        for (size_t i = 0; i < 16; i++)
+            println("\t{}.s8[{}] = {}.s8[{}] >> ({}.u8[{}] & 0x7);", v(insn.operands[0]), i, v(insn.operands[1]), i, v(insn.operands[2]), i);
+        break;
+
+    case PPC_INST_VSRB:
+        for (size_t i = 0; i < 16; i++)
+            println("\t{}.u8[{}] = {}.u8[{}] >> ({}.u8[{}] & 0x7);", v(insn.operands[0]), i, v(insn.operands[1]), i, v(insn.operands[2]), i);
+        break;
+
+    case PPC_INST_VSUBSHS:
+        println("\tsimde_mm_store_si128((simde__m128i*){}.s16, simde_mm_subs_epi16(simde_mm_load_si128((simde__m128i*){}.s16), simde_mm_load_si128((simde__m128i*){}.s16)));", v(insn.operands[0]), v(insn.operands[1]), v(insn.operands[2]));
+        break;
+
+    case PPC_INST_VSUBUBM:
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_sub_epi8(simde_mm_load_si128((simde__m128i*){}.u8), simde_mm_load_si128((simde__m128i*){}.u8)));", v(insn.operands[0]), v(insn.operands[1]), v(insn.operands[2]));
+        break;
+
+    case PPC_INST_VSUBUWM:
+        println("\tsimde_mm_store_si128((simde__m128i*){}.u32, simde_mm_sub_epi32(simde_mm_load_si128((simde__m128i*){}.u32), simde_mm_load_si128((simde__m128i*){}.u32)));", v(insn.operands[0]), v(insn.operands[1]), v(insn.operands[2]));
+        break;
+
 
     case PPC_INST_VCMPEQFP:
     case PPC_INST_VCMPEQFP128:
@@ -2187,63 +2294,65 @@ bool Recompiler::Recompile(
     }
 
     case PPC_INST_VPKD3D128:
-        // TODO: vectorize somehow?
-        // NOTE: handling vector reversal here too
+    {
+        // GTA V patch: general form. The packed result is two new big-endian words N2/N3
+        // (PPC elements z/w): D3DCOLOR and FLOAT16_2 fill N3 (N2 = 0), FLOAT16_4 fills N2 = x|y,
+        // N3 = z|w. pack/shift then place N2/N3 into vD like Xenia's InstrEmit_vpkd3d128
+        // (thirdparty/xenia src/xenia/cpu/ppc/ppc_emit_altivec.cc).
+        // Host u32[k] holds PPC element 3-k (vector reversal).
         printSetFlushMode(true);
-        switch (insn.operands[2])
+        const uint32_t type = insn.operands[2], pack = insn.operands[3], shift = insn.operands[4];
+        println("\t{{");
+        println("\tuint32_t n2 = 0, n3 = 0;");
+        switch (type)
         {
-        case 0: // D3D color
-            if (insn.operands[3] != 1)
-                fmt::println("Unexpected D3D color pack instruction at {:X}", base);
-
+        case 0: // D3D color: ARGB bytes from the clamped [3, 3+255/2^22] floats
             for (size_t i = 0; i < 4; i++)
             {
                 constexpr size_t indices[] = { 3, 0, 1, 2 };
                 println("\t{}.u32[{}] = 0x404000FF;", vTemp(), i);
                 println("\t{}.f32[{}] = {}.f32[{}] < 3.0f ? 3.0f : ({}.f32[{}] > {}.f32[{}] ? {}.f32[{}] : {}.f32[{}]);", vTemp(), i, v(insn.operands[1]), i, v(insn.operands[1]), i, vTemp(), i, vTemp(), i, v(insn.operands[1]), i);
-                println("\t{}.u32 {}= uint32_t({}.u8[{}]) << {};", temp(), i == 0 ? "" : "|", vTemp(), i * 4, indices[i] * 8);
+                println("\tn3 |= uint32_t({}.u8[{}]) << {};", vTemp(), i * 4, indices[i] * 8);
             }
-            println("\t{}.u32[{}] = {}.u32;", v(insn.operands[0]), insn.operands[4], temp());
             break;
-
-        case 3: // float16_2: x in the high half, y in the low half of one word
-            // pack 1 (VPACK_32): the word goes to storage word [shift] (shift 3 = element x,
-            // as for D3D color). pack 2 (VPACK_64): the low 64 bits (word, 0) go to [shift..shift+1].
-            println("\t{}.u32 = (uint32_t(ppc_pack_half({}.f32[3])) << 16) | ppc_pack_half({}.f32[2]);", temp(), v(insn.operands[1]), v(insn.operands[1]));
-            println("\t{}.u32[{}] = {}.u32;", v(insn.operands[0]), insn.operands[4], temp());
-            if (insn.operands[3] == 2 && insn.operands[4] < 3)
-                println("\t{}.u32[{}] = 0;", v(insn.operands[0]), insn.operands[4] + 1);
-            else if (insn.operands[3] != 1 && insn.operands[3] != 2)
-                fmt::println("Unexpected float16_2 pack instruction at {:X}", base);
+        case 1: // normshort2: x in the high half, y in the low half
+            println("\tn3 = (ppc_pack_short({}.f32[3]) << 16) | ppc_pack_short({}.f32[2]);", v(insn.operands[1]), v(insn.operands[1]));
             break;
-
+        case 2: // normpacked32 2_10_10_10: Xenia ORs the packed word into every lane
+            println("\tn3 = ppc_pack_2101010({0}.f32[3], {0}.f32[2], {0}.f32[1], {0}.f32[0]);", v(insn.operands[1]));
+            println("\tn2 = n3;");
+            break;
+        case 4: // normshort4
+            println("\tn2 = (ppc_pack_short({0}.f32[3]) << 16) | ppc_pack_short({0}.f32[2]);", v(insn.operands[1]));
+            println("\tn3 = (ppc_pack_short({0}.f32[1]) << 16) | ppc_pack_short({0}.f32[0]);", v(insn.operands[1]));
+            break;
+        case 3: // float16_2: x in the high half, y in the low half
+            println("\tn3 = (uint32_t(ppc_pack_half({}.f32[3])) << 16) | ppc_pack_half({}.f32[2]);", v(insn.operands[1]), v(insn.operands[1]));
+            break;
         case 5: // float16_4
-            if (insn.operands[3] != 2 || insn.operands[4] > 2)
-                fmt::println("Unexpected float16_4 pack instruction at {:X}", base);
-
-            for (size_t i = 0; i < 4; i++)
-            {
-        		// Strip sign from source
-        		println("\t{}.u32 = ({}.u32[{}]&0x7FFFFFFF);", temp(), v(insn.operands[1]), i);
-        		// If |source| is > 65504, clamp output to 0x7FFF, else save 8 exponent bits 
-        		println("\t{0}.u8[0] = ({1}.f32 != {1}.f32) || ({1}.f32 > 65504.0f) ? 0xFF : (({2}.u32[{3}]&0x7f800000)>>23);", vTemp(), temp(), v(insn.operands[1]), i);
-        		// If 8 exponent bits were saved, it can only be 0x8E at most
-        		// If saved, save first 10 bits of mantissa
-        		println("\t{}.u16 = {}.u8[0] != 0xFF ? (({}.u32[{}]&0x7FE000)>>13) : 0x0;", temp(), vTemp(), v(insn.operands[1]), i);
-        		// If saved and > 127-15, exponent is converted from 8 to 5-bit by subtracting 0x70
-        		// If saved but not > 127-15, clamp exponent at 0, add 0x400 to mantissa and shift right by (0x71-exponent)
-        		// If right shift is greater than 31 bits, manually clamp mantissa to 0 or else the output of the shift will be wrong
-        		println("\t{0}.u16[{1}] = {2}.u8[0] != 0xFF ? ({2}.u8[0] > 0x70 ? ((({2}.u8[0]-0x70)<<10)+{3}.u16) : (0x71-{2}.u8[0] > 31 ? 0x0 : ((0x400+{3}.u16)>>(0x71-{2}.u8[0])))) : 0x7FFF;", v(insn.operands[0]), i+(2*insn.operands[4]), vTemp(), temp());
-        		// Add back original sign
-        		println("\t{}.u16[{}] |= (({}.u32[{}]&0x80000000)>>16);", v(insn.operands[0]), i+(2*insn.operands[4]), v(insn.operands[1]), i);
-            }
+            println("\tn2 = (uint32_t(ppc_pack_half({}.f32[3])) << 16) | ppc_pack_half({}.f32[2]);", v(insn.operands[1]), v(insn.operands[1]));
+            println("\tn3 = (uint32_t(ppc_pack_half({}.f32[1])) << 16) | ppc_pack_half({}.f32[0]);", v(insn.operands[1]), v(insn.operands[1]));
             break;
-
         default:
+            fmt::println("Unexpected vpkd3d128 type {} at {:X}", type, base);
             println("\t__builtin_debugtrap();");
             break;
         }
+        // Host index of PPC element e is 3 - e. Pack 0 leaves vD unchanged (identity permute).
+        if (pack == 1)
+            println("\t{}.u32[{}] = n3;", v(insn.operands[0]), shift);
+        else if ((pack == 2 || pack == 3) && shift < 3)
+        {
+            println("\t{}.u32[{}] = n2;", v(insn.operands[0]), shift + 1);
+            println("\t{}.u32[{}] = n3;", v(insn.operands[0]), shift);
+        }
+        else if (pack == 2)   // shift 3: N3 -> x only
+            println("\t{}.u32[3] = n3;", v(insn.operands[0]));
+        else if (pack == 3)   // shift 3: N2 -> w only
+            println("\t{}.u32[0] = n2;", v(insn.operands[0]));
+        println("\t}}");
         break;
+    }
 
     case PPC_INST_VPKSHUS:
     case PPC_INST_VPKSHUS128:

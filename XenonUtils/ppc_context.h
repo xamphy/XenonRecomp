@@ -701,6 +701,39 @@ inline uint16_t ppc_pack_half(float f)
     return uint16_t(h | sign);
 }
 
+// vpkd3d128 helpers (GTA V; semantics from Xenia's x64_seq_vector.cc Emit*): inputs are the
+// biased floats D3D builds (3.0 + n * 2^-22), clamped as floats, then the low mantissa bits taken.
+inline float ppc_pack_clamp(float f, uint32_t lo, uint32_t hi)
+{
+    float l, h;
+    std::memcpy(&l, &lo, 4);
+    std::memcpy(&h, &hi, 4);
+    f = f > l ? f : l;   // maxps: NaN -> lo
+    return f < h ? f : h;
+}
+
+inline uint32_t ppc_pack_bits(float f)
+{
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    return u;
+}
+
+// VPACK_NORMPACKED32 (2_10_10_10, w_z_y_x): x/y/z 10 bits signed saturated, w 2 bits unsigned.
+inline uint32_t ppc_pack_2101010(float x, float y, float z, float w)
+{
+    return (ppc_pack_bits(ppc_pack_clamp(x, 0x403FFE01u, 0x404001FFu)) & 0x3FF)
+        | ((ppc_pack_bits(ppc_pack_clamp(y, 0x403FFE01u, 0x404001FFu)) & 0x3FF) << 10)
+        | ((ppc_pack_bits(ppc_pack_clamp(z, 0x403FFE01u, 0x404001FFu)) & 0x3FF) << 20)
+        | ((ppc_pack_bits(ppc_pack_clamp(w, 0x40400000u, 0x40400003u)) & 0x3) << 30);
+}
+
+// VPACK_NORMSHORT2/4: one signed saturated 16-bit value.
+inline uint32_t ppc_pack_short(float f)
+{
+    return ppc_pack_bits(ppc_pack_clamp(f, 0x403F8001u, 0x40407FFFu)) & 0xFFFF;
+}
+
 // IEEE half -> float (vupkd3d128 FLOAT16 unpack).
 inline float ppc_unpack_half(uint16_t h)
 {

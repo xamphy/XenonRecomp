@@ -338,8 +338,21 @@ int main(int argc, char** argv)
         PPC_INST_MTCTR,
     };
 
+    // GTA V patch: absolute table with the index shift scheduled between lis and addi
+    // (lis r12,hi; rlwinm r0,rX,2,0,29; addi r12,r12,lo; lwzx r0,r12,r0; mtctr r0; bctr).
+    uint32_t absoluteSwitchReordered[] =
+    {
+        PPC_INST_LIS,
+        PPC_INST_RLWINM,
+        PPC_INST_ADDI,
+        PPC_INST_LWZX,
+        PPC_INST_MTCTR,
+        PPC_INST_BCTR,
+    };
+
     println("# ---- ABSOLUTE JUMPTABLE ----");
     scanPattern(absoluteSwitch, std::size(absoluteSwitch), SWITCH_ABSOLUTE);
+    scanPattern(absoluteSwitchReordered, std::size(absoluteSwitchReordered), SWITCH_ABSOLUTE);
 
     println("# ---- COMPUTED JUMPTABLE ----");
     scanPattern(computedSwitch, std::size(computedSwitch), SWITCH_COMPUTED);
