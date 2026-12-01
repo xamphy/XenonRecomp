@@ -888,7 +888,8 @@ bool Recompiler::Recompile(
         break;
 
     case PPC_INST_EIEIO:
-        // no op
+        // Memory barrier: a real fence on weakly ordered hosts (ARM64), a compiler barrier on x86.
+        println("\tPPC_FENCE();");
         break;
 
     case PPC_INST_EXTSB:
@@ -1254,7 +1255,8 @@ bool Recompiler::Recompile(
         break;
 
     case PPC_INST_LWSYNC:
-        // no op
+        // Memory barrier: a real fence on weakly ordered hosts (ARM64), a compiler barrier on x86.
+        println("\tPPC_FENCE();");
         break;
 
     case PPC_INST_LWZ:
@@ -1891,7 +1893,8 @@ bool Recompiler::Recompile(
     // ---- end PES13 patch ----
 
     case PPC_INST_SYNC:
-        // no op
+        // Memory barrier: a real fence on weakly ordered hosts (ARM64), a compiler barrier on x86.
+        println("\tPPC_FENCE();");
         break;
 
     case PPC_INST_TDLGEI:

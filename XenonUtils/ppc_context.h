@@ -47,6 +47,18 @@
 #define PPC_LOAD_U16(x) __builtin_bswap16(*(volatile uint16_t*)(base + (x)))
 #endif
 
+// sync / lwsync / eieio. x86 keeps PowerPC's barrier-ordered accesses in order by itself (TSO; only the
+// compiler must not move memory accesses across); ARM64 does not: a lock release (lwsync; stw 0) could
+// become visible before the writes made under the lock (GTA V on Android: crashes on lists another
+// thread had just updated).
+#ifndef PPC_FENCE
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define PPC_FENCE() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#else
+#define PPC_FENCE() __atomic_signal_fence(__ATOMIC_SEQ_CST)
+#endif
+#endif
+
 #ifndef PPC_LOAD_U32
 #define PPC_LOAD_U32(x) __builtin_bswap32(*(volatile uint32_t*)(base + (x)))
 #endif
