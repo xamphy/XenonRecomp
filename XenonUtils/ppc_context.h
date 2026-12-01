@@ -53,7 +53,9 @@
 // thread had just updated).
 #ifndef PPC_FENCE
 #if defined(__aarch64__) || defined(_M_ARM64)
-#define PPC_FENCE() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+// Runtime switch (GTA5_NO_PPC_FENCE=1 clears it: A/B of the fences' cost).
+extern bool g_ppcFenceOn;
+#define PPC_FENCE() do { if (g_ppcFenceOn) __atomic_thread_fence(__ATOMIC_SEQ_CST); else __atomic_signal_fence(__ATOMIC_SEQ_CST); } while (0)
 #else
 #define PPC_FENCE() __atomic_signal_fence(__ATOMIC_SEQ_CST)
 #endif
